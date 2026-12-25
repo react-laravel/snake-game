@@ -4,11 +4,12 @@ import { bodyTaper } from './bodyTaper';
 import { cellFill, visibleBoardCells } from './boardPattern';
 import { foodColors, foodHighlightOffset, foodRadii, minimapFoodRadius } from './foodMark';
 import { nameCaption, namePlateRect, nameTextWidth } from './namePlate';
+import { solidCells } from './lookahead';
+import { headingDir, leadSnake, stepBlocks } from './predictStep';
 
 interface Viewport { cell: number; x: number; y: number; columns: number; rows: number; offsetX: number; offsetY: number; cropped: boolean; }
-export interface SnakeTrack { previous: SnakeSegment[] | null; current: SnakeSegment[]; }
-export interface RenderCache { background: HTMLCanvasElement | null; backgroundKey: string; head: SnakeSegment | null; tracks?: Map<string, SnakeTrack>; }
-interface RenderGameOptions { context: CanvasRenderingContext2D; width: number; height: number; dpr: number; cache: RenderCache; gameState: GameState | null; playerId: string | null; gridSize: GridSize; motionBlend?: number; pendingDirs?: Dir[]; threat?: { x: number; y: number; mark?: { x: number; y: number } | null } | null; longestId?: string | null; followId?: string | null; panFrom?: { x: number; y: number } | null; panProgress?: number; runway?: Array<{ x: number; y: number }> | null; showAllNames?: boolean; }
+export interface RenderCache { background: HTMLCanvasElement | null; backgroundKey: string; head: SnakeSegment | null; }
+interface RenderGameOptions { context: CanvasRenderingContext2D; width: number; height: number; dpr: number; cache: RenderCache; gameState: GameState | null; playerId: string | null; gridSize: GridSize; motionBlend?: number; pendingDirs?: Dir[]; threat?: { kind?: string; x: number; y: number; mark?: { x: number; y: number } | null } | null; longestId?: string | null; followId?: string | null; panFrom?: { x: number; y: number } | null; panProgress?: number; runway?: Array<{ x: number; y: number }> | null; showAllNames?: boolean; }
 
 const MOTION_BACKTRACK: Record<Dir, [number, number]> = { up: [0, 1], down: [0, -1], left: [1, 0], right: [-1, 0] };
 
@@ -50,31 +51,15 @@ export function interpolateSnake(previous: SnakeSegment[] | null, current: Snake
   return current.map((segment, index) => mix(previous[index], segment, blend));
 }
 
-export function rememberSnake(tracks: Map<string, SnakeTrack>, id: string, snake: SnakeSegment[]): SnakeSegment[] | null {
-  const known = tracks.get(id);
-  const current = snake.map((segment) => ({ x: segment.x, y: segment.y }));
-  if (!known) {
-    tracks.set(id, { previous: null, current });
-    return null;
-  }
-  if (sameSegments(known.current, current)) return known.previous;
-  tracks.set(id, { previous: known.current, current });
-  return known.current;
-}
-
-function poseSnakes(cache: RenderCache, players: GameState['players'], motionBlend: number) {
-  const tracks = cache.tracks ?? new Map<string, SnakeTrack>();
-  cache.tracks = tracks;
-  const seen = new Set<string>();
+function poseSnakes(players: GameState['players'], foods: SnakeSegment[], motionBlend: number, grid: GridSize, playerId: string | null, pendingDirs: Dir[], threat: { kind?: string; x: number; y: number } | null) {
   const posed = new Map<string, SnakeSegment[]>();
+  const ownBlocked = stepBlocks(solidCells(players), threat);
   for (const player of players) {
     if (!player.alive || player.snake.length === 0) continue;
-    seen.add(player.id);
-    const previous = rememberSnake(tracks, player.id, player.snake);
-    const slide = !player.frozen && motionBlend < 1;
-    posed.set(player.id, slide ? interpolateSnake(previous, player.snake, motionBlend) : player.snake);
+    const self = player.id === playerId;
+    const dir = headingDir(player.dir, pendingDirs[0], self);
+    posed.set(player.id, leadSnake(player.snake, dir, motionBlend, grid, Boolean(player.frozen), foods, self ? ownBlocked : undefined));
   }
-  for (const id of tracks.keys()) if (!seen.has(id)) tracks.delete(id);
   return posed;
 }
 
@@ -203,7 +188,7 @@ function drawBackground(context: CanvasRenderingContext2D, width: number, height
   context.restore();
 }
 
-function drawMinimap(context: CanvasRenderingContext2D, width: number, height: number, grid: GridSize, view: Viewport, state: GameState, playerId: string | null, longestId: string | null) {
+function drawMinimap(context: CanvasRenderingContext2D, width: number, height: number, grid: GridSize, view: Viewport, state: GameState, playerId: string | null, longestId: string | null, posed: Map<string, SnakeSegment[]>) {
   const frame = minimapFrame(width, height, grid.w, grid.h);
   const { scale, mapWidth, mapHeight, mapLeft: left, mapTop: top } = frame;
   context.fillStyle = 'rgba(18,18,18,0.92)'; context.fillRect(left - 5, top - 5, mapWidth + 10, mapHeight + 10);
@@ -212,7 +197,8 @@ function drawMinimap(context: CanvasRenderingContext2D, width: number, height: n
   context.strokeStyle = '#999'; context.strokeRect(left + view.x * scale, top + view.y * scale, view.columns * scale, view.rows * scale);
   context.fillStyle = '#dadada';
   const self = state.players.find((player) => player.id === playerId);
-  const target = self?.alive && self.snake[0] ? nearestFood(self.snake[0], state.foods) : null;
+  const selfHead = (playerId ? posed.get(playerId)?.[0] : undefined) ?? (self?.alive ? self.snake[0] : undefined);
+  const target = selfHead ? nearestFood(selfHead, state.foods) : null;
   for (const food of state.foods) {
     const nearest = target?.x === food.x && target.y === food.y;
     context.beginPath();
@@ -225,11 +211,13 @@ function drawMinimap(context: CanvasRenderingContext2D, width: number, height: n
   }
   for (const player of state.players) {
     if (!player.alive) continue;
+    const body = posed.get(player.id) ?? player.snake;
+    if (!body.length) continue;
     context.globalAlpha = player.frozen ? 0.45 : 1;
     context.fillStyle = player.id === playerId ? '#fff' : player.color;
-    for (const segment of player.snake) context.fillRect(left + segment.x * scale, top + segment.y * scale, Math.max(2, scale), Math.max(2, scale));
-    if (player.id !== longestId || !player.snake[0]) continue;
-    const tip = player.snake[0];
+    for (const segment of body) context.fillRect(left + segment.x * scale, top + segment.y * scale, Math.max(2, scale), Math.max(2, scale));
+    if (player.id !== longestId || !body[0]) continue;
+    const tip = body[0];
     context.strokeStyle = '#fff';
     context.lineWidth = 1;
     context.strokeRect(left + tip.x * scale - 1, top + tip.y * scale - 1, Math.max(2, scale) + 2, Math.max(2, scale) + 2);
@@ -265,7 +253,7 @@ const QUEUE_GLYPH: Record<Dir, string> = { up: '↑', down: '↓', left: '←', 
 
 export function renderGame({ context, width, height, dpr, cache, gameState, playerId, gridSize, motionBlend = 1, pendingDirs = [], threat = null, longestId = null, followId = null, panFrom = null, panProgress = 1, runway = null, showAllNames = false }: RenderGameOptions) {
   const currentPlayer = gameState?.players.find((player) => player.id === playerId);
-  const posed = gameState ? poseSnakes(cache, gameState.players, motionBlend) : new Map<string, SnakeSegment[]>();
+  const posed = gameState ? poseSnakes(gameState.players, gameState.foods, motionBlend, gridSize, playerId, pendingDirs, threat) : new Map<string, SnakeSegment[]>();
   const followPlayer = followId ? gameState?.players.find((player) => player.id === followId && player.alive && player.snake.length > 0) : undefined;
   const subject = followPlayer ?? currentPlayer;
   const head = subject ? posed.get(subject.id)?.[0] ?? subject.snake[0] : undefined;
@@ -374,7 +362,7 @@ export function renderGame({ context, width, height, dpr, cache, gameState, play
     const headVisible = tip.x >= x && tip.x < x + columns && tip.y >= y && tip.y < y + rows;
     if (headVisible) {
       if (self || player.id === longestId) { context.strokeStyle = '#fff'; context.lineWidth = 1.5; context.beginPath(); context.arc(headLeft + cell / 2, headTop + cell / 2, Math.max(5, cell * 0.42), 0, Math.PI * 2); context.stroke(); }
-      const dir = player.dir ?? 'right';
+      const dir = headingDir(player.dir, pendingDirs[0], self) ?? 'right';
       const points = dir === 'up' ? [[0.3, 0.28], [0.7, 0.28]] : dir === 'down' ? [[0.3, 0.72], [0.7, 0.72]] : dir === 'left' ? [[0.28, 0.3], [0.28, 0.7]] : [[0.72, 0.3], [0.72, 0.7]];
       context.fillStyle = '#161616';
       for (const [ex, ey] of points) { context.beginPath(); context.arc(headLeft + ex * cell, headTop + ey * cell, Math.max(1.2, cell * 0.08), 0, Math.PI * 2); context.fill(); }
@@ -461,6 +449,6 @@ export function renderGame({ context, width, height, dpr, cache, gameState, play
       context.textAlign = 'center';
       context.fillText(String(rival.distance), placed.x, placed.y + 16);
     }
-    drawMinimap(context, width, height, gridSize, view, gameState, playerId, longestId);
+    drawMinimap(context, width, height, gridSize, view, gameState, playerId, longestId, posed);
   }
 }

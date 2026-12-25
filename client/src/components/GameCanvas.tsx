@@ -28,7 +28,7 @@ export function GameCanvas({ gameState, playerId, gridSize, pendingDirs, isDead 
   const cacheRef = useRef<RenderCache>({ background: null, backgroundKey: '', head: null });
   const dataRef = useRef({ gameState, playerId, gridSize, pendingDirs, isDead, spectator, showAllNames });
   const sizeRef = useRef({ width: 0, height: 0, dpr: 1 });
-  const motionRef = useRef({ blend: 1, start: 0, tickMs: 150, seq: -1 });
+  const motionRef = useRef({ blend: 0, start: 0, tickMs: 150, seq: -1 });
   const watchingRef = useRef<string | null>(null);
   const onWatchingRef = useRef(onWatching);
   const onRunwayHintRef = useRef(onRunwayHint);
@@ -48,7 +48,7 @@ export function GameCanvas({ gameState, playerId, gridSize, pendingDirs, isDead 
     const context = canvas.getContext('2d', { alpha: false });
     if (!context || sizeRef.current.width <= 0 || sizeRef.current.height <= 0) return;
     const motion = motionRef.current;
-    let motionBlend = prefersReducedMotion() ? 1 : motion.blend;
+    let motionBlend = prefersReducedMotion() ? 0 : motion.blend;
     if (!prefersReducedMotion() && motion.blend < 1) {
       motion.blend = Math.min(1, (performance.now() - motion.start) / motion.tickMs);
       motionBlend = motion.blend;
@@ -118,7 +118,7 @@ export function GameCanvas({ gameState, playerId, gridSize, pendingDirs, isDead 
     const seq = gameState?.seq;
     const tickMs = gameState?.tickMs ?? 150;
     if (seq !== undefined && seq !== motionRef.current.seq) {
-      motionRef.current = { blend: prefersReducedMotion() ? 1 : 0, start: performance.now(), tickMs, seq };
+      motionRef.current = { blend: 0, start: performance.now(), tickMs, seq };
     }
     scheduleDraw();
   }, [gameState, playerId, gridSize, pendingDirs, isDead, spectator, showAllNames, scheduleDraw]);

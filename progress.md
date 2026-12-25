@@ -217,3 +217,12 @@ Original prompt: 改进代码，提取组件化
 - The on-screen direction pad now highlights the live heading and the first queued turn, so a tap shows which way the snake is already going and what comes next. Other buttons stay unmarked.
 - Pure helpers live in `client/src/game/directionPad.ts` with Node unit tests wired into `pnpm test`. No camera, body, joystick, keyboard, food, board, name plate, toast, protocol, or scoring/collision changes.
 - Validation: `pnpm test` and `pnpm run build` in `client/`, plus `pnpm test` in `server/`.
+
+## 2026-11-24 forward step
+
+- Snakes now slide from the latest server body toward the next cell, instead of spending the tick catching up to a move that already happened. Your queued turn is the heading used for that step, so the body starts turning when you press the key.
+- A predicted step that would leave the board holds still. Frozen snakes and reduced motion stay on the server cells.
+- Food on the next cell extends the head and leaves the tail where it is, matching a growth tick.
+- Your own step also holds when the next cell is still a body, or when it is a head-on meeting point. Other snakes keep leading on their server heading, because their queued turns are unknown.
+- The minimap draws the same in-between body as the board, including the longest snake's head box.
+- Pure helpers live in `client/src/game/predictStep.ts` with Node unit tests wired into `pnpm test`. No protocol or scoring/collision changes.
